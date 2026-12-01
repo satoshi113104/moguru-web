@@ -2,18 +2,16 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import dynamic from 'next/dynamic';
 import { supabase, configured, siteUrl } from '@/lib/supabase';
-import { getPosition } from '@/lib/geo';
-import { todayJst, timeRange, dayLabel, jstDate, clock, hm } from '@/lib/time';
-import { livePost, previewPost } from '@/lib/post';
+import { todayJst, timeRange, dayLabel, clock } from '@/lib/time';
+import { previewPost } from '@/lib/post';
 import { copyText, shareText } from '@/lib/clip';
-import { ownerPin } from '@/lib/pins';
 import { useToast } from './Toast';
 import StoreForm from './StoreForm';
+import UrlCard from './UrlCard';
+import StartFlow, { PlaceHistory } from './StartFlow';
 import NotConfigured from './NotConfigured';
 
-const MapView = dynamic(() => import('./MapView'), { ssr: false, loading: () => <div className="map-mini" style={{ background: '#EEF0E6' }} /> });
 
 const Icon = {
   home: <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M3 11l9-8 9 8v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z" /></svg>,
@@ -64,20 +62,6 @@ function Auth({ toast }) {
         {mode === 'login' ? 'はじめての方はこちら（オーナー登録）' : 'すでに登録済みの方はこちら（ログイン）'}
       </button>
     </form>
-  );
-}
-
-/* ---------- 専用URL ---------- */
-function UrlCard({ url, toast }) {
-  return (
-    <div className="card">
-      <span className="lbl">あなたの専用URL</span>
-      <div className="urlcard">
-        <code>{url.replace(/^https?:\/\//, '')}</code>
-        <button className="cbtn" onClick={async () => toast((await copyText(url)) ? 'URLをコピーしました' : 'コピーできませんでした。URLを長押しして選んでください')}>{Icon.copy}コピー</button>
-      </div>
-      <span className="hint">Instagramのプロフィールや、自分で投稿するときの本文に貼ってください。開いた人には、いつでも今日の場所が表示されます。</span>
-    </div>
   );
 }
 
@@ -144,115 +128,6 @@ function Home({ store, session, schedules, views, go, reload, toast, url }) {
       )}
 
       <UrlCard url={url} toast={toast} />
-    </>
-  );
-}
-
-/* ---------- 出店 ---------- */
-function Start({ store, session, schedules, reload, toast, url }) {
-  const today = todayJst();
-  const todaySch = schedules.find((s) => s.date === today);
-  const [pos, setPos] = useState(null);
-  const [gps, setGps] = useState('idle'); // idle | busy | ok | ng
-  const [area, setArea] = useState(todaySch?.area || '');
-  const [end, setEnd] = useState(todaySch?.end_time ? hm(todaySch.end_time) : '');
-  const [busy, setBusy] = useState(false);
-  const [confirmEnd, setConfirmEnd] = useState(false);
-  const [post, setPost] = useState('');
-
-  const acquire = useCallback(async () => {
-    setGps('busy');
-    try { const p = await getPosition({ timeout: 15000 }); setPos(p); setGps('ok'); return p; }
-    catch { setGps('ng'); return null; }
-  }, []);
-
-  useEffect(() => { if (!session) acquire(); }, [session, acquire]);
-  useEffect(() => { if (session) setPost(livePost(store, { area: session.area, endLabel: session.end_label, url })); }, [session, store, url]);
-
-  async function start() {
-    const p = pos || (await acquire());
-    if (!p) return;
-    setBusy(true);
-    let close = new Date(Date.now() + 8 * 3600e3);
-    if (end) {
-      const planned = new Date(jstDate(today, end).getTime() + 2 * 3600e3);
-      if (planned > new Date()) close = planned;
-    }
-    const { error } = await supabase.from('sessions').insert({
-      store_id: store.id, schedule_id: todaySch?.id || null,
-      lat: p.lat, lng: p.lng, accuracy: p.accuracy,
-      area: area.trim() || null, end_label: end || null,
-      auto_close_at: close.toISOString(),
-    });
-    setBusy(false);
-    if (error) return toast('出店を開始できませんでした。電波のよい場所でもう一度押してください。');
-    toast('出店を開始しました。地図に公開されています');
-    reload();
-  }
-
-  async function relocate() {
-    const p = await acquire();
-    if (!p) return toast('位置を取得できませんでした');
-    const { error } = await supabase.from('sessions').update({ lat: p.lat, lng: p.lng, accuracy: p.accuracy, updated_at: new Date().toISOString() }).eq('id', session.id);
-    if (error) toast('更新できませんでした。もう一度お試しください。'); else { toast('位置を更新しました。地図にも反映されています'); reload(); }
-  }
-
-  async function finish() {
-    const { error } = await supabase.from('sessions').update({ ended_at: new Date().toISOString() }).eq('id', session.id);
-    setConfirmEnd(false);
-    if (error) toast('終了できませんでした。もう一度お試しください。'); else { toast('出店を終了しました。おつかれさまでした'); reload(); }
-  }
-
-  const mapPos = session ? { lat: session.lat, lng: session.lng } : pos;
-
-  return session ? (
-    <>
-      <div className="card">
-        <span className="live"><i />LIVE 出店中</span>
-        <div className="ok">{Icon.check}地図に公開しました（{clock(session.updated_at)}更新）</div>
-        <MapView className="map-mini" center={mapPos} zoom={17} markers={[{ id: 'me', ...mapPos, ...ownerPin() }]} fitKey={`${mapPos.lat},${mapPos.lng}`} />
-        {gps === 'busy' && <div className="gps busy"><span className="spin" />現在地を取得しています…</div>}
-        <div className="row2">
-          <button className="btn ghost" onClick={relocate} disabled={gps === 'busy'}>位置を再取得</button>
-          <button className="btn danger" onClick={() => setConfirmEnd(true)}>出店を終了</button>
-        </div>
-        {confirmEnd && (
-          <div className="confirm">出店を終了すると、地図からお店のピンが消えます。
-            <div className="row2"><button className="btn ghost" onClick={() => setConfirmEnd(false)}>続ける</button><button className="btn primary" onClick={finish}>終了する</button></div>
-          </div>
-        )}
-        <Link className="btn ghost" href={`/s/${store.slug}`} target="_blank">お客さんの画面で確かめる</Link>
-      </div>
-      <UrlCard url={url} toast={toast} />
-      <div className="card">
-        <span className="lbl">投稿用の文章</span>
-        <div className="field"><label htmlFor="post" className="hint">自由に直してからコピーできます</label><textarea id="post" value={post} onChange={(e) => setPost(e.target.value)} /></div>
-        <div className="row2">
-          <button className="btn ghost" onClick={async () => toast((await copyText(post)) ? '文章をコピーしました' : 'コピーできませんでした')}>文章をコピー</button>
-          <button className="btn ghost" onClick={async () => { const r = await shareText(post); if (r === 'copied') toast('文章をコピーしました。SNSアプリに貼り付けてください'); }}>SNSアプリで共有</button>
-        </div>
-        <span className="hint">β版では、InstagramやXへの自動投稿はまだありません。この文章を使って投稿してください。</span>
-      </div>
-    </>
-  ) : (
-    <>
-      <div className="card">
-        <span className="lbl">現在地（GPS）</span>
-        {pos ? <MapView className="map-mini" center={pos} zoom={17} markers={[{ id: 'me', ...pos, ...ownerPin() }]} fitKey={`${pos.lat},${pos.lng}`} /> : <div className="map-mini" style={{ background: '#EEF0E6' }} />}
-        {gps === 'busy' && <div className="gps busy"><span className="spin" />現在地を取得しています…</div>}
-        {gps === 'ok' && pos && <div className="gps ok">{Icon.check}取得できました（精度 ±{pos.accuracy}m）</div>}
-        {gps === 'ng' && <div className="gps ng">現在地を取得できませんでした。スマホの位置情報をオンにし、ブラウザに位置情報の利用を許可してから「位置を再取得」を押してください。</div>}
-        <button className="btn ghost" onClick={acquire} disabled={gps === 'busy'}>位置を再取得</button>
-      </div>
-      <div className="card">
-        <div className="field"><label htmlFor="st-area">エリア名（任意）</label><input id="st-area" value={area} onChange={(e) => setArea(e.target.value)} placeholder="例：代々木公園" maxLength={60} /></div>
-        <div className="field"><label htmlFor="st-end">終了予定（任意）</label><input id="st-end" type="time" value={end} onChange={(e) => setEnd(e.target.value)} /><span className="hint">終了を押し忘れても、この時刻の2時間後に地図から自動で外れます（未入力なら8時間後）。</span></div>
-      </div>
-      <button className="btn primary" onClick={start} disabled={busy || gps === 'busy' || !pos}>
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M6 4l14 8-14 8z" /></svg>
-        {busy ? '公開しています…' : '出店を開始する'}
-      </button>
-      <p className="hint" style={{ textAlign: 'center', margin: 0 }}>押すと、この場所がお客さんの地図に公開されます</p>
     </>
   );
 }
@@ -360,11 +235,12 @@ export default function OwnerApp() {
       </div>
       <div className="obody">
         {tab === 'home' && <Home store={store} session={session} schedules={schedules} views={views} go={go} reload={reload} toast={toast} url={url} />}
-        {tab === 'start' && <Start store={store} session={session} schedules={schedules} reload={reload} toast={toast} url={url} />}
+        {tab === 'start' && <StartFlow store={store} session={session} schedules={schedules} views={views} reload={reload} toast={toast} url={url} />}
         {tab === 'add' && <AddSchedule store={store} reload={reload} go={go} toast={toast} />}
         {tab === 'settings' && (
           <>
             <StoreForm uid={user.id} store={store} toast={toast} onSaved={(s) => setStore(s)} />
+            <PlaceHistory store={store} toast={toast} />
             <Link className="btn ghost" href={`/s/${store.slug}`} target="_blank">お客さんの画面を見る</Link>
             <button className="btn ghost" onClick={() => supabase.auth.signOut()}>ログアウト</button>
             <p className="hint">ホーム画面に追加すると、アプリのようにアイコンから開けます（Chromeのメニュー →「ホーム画面に追加」）。</p>

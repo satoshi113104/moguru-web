@@ -33,13 +33,15 @@ function loadGoogle() {
 export const googleEnabled = Boolean(KEY);
 
 /** LeafletMap と同じ使い方。読み込めなかったら onFail() を呼ぶ */
-export default function GoogleMap({ center, zoom = 16, markers = [], me, radius, fitKey, className = 'map', onFail }) {
+export default function GoogleMap({ center, zoom = 16, markers = [], me, radius, fitKey, className = 'map', onFail, onMove, children }) {
   const el = useRef(null);
   const map = useRef(null);
   const objs = useRef([]);
   const latest = useRef({ markers, me, radius });
   const lastFit = useRef(null);
   latest.current = { markers, me, radius };
+  const moveRef = useRef(onMove);
+  moveRef.current = onMove;
 
   useEffect(() => {
     let cancelled = false;
@@ -56,6 +58,7 @@ export default function GoogleMap({ center, zoom = 16, markers = [], me, radius,
         clickableIcons: false,
         gestureHandling: 'greedy',
       });
+      map.current.addListener('idle', () => { const c = map.current?.getCenter(); if (c) moveRef.current?.({ lat: c.lat(), lng: c.lng() }); });
       draw();
     }, fail);
     return () => {
@@ -109,8 +112,9 @@ export default function GoogleMap({ center, zoom = 16, markers = [], me, radius,
       if (circle) m.fitBounds(circle.getBounds(), 8);
       else if (n > 1) { m.fitBounds(bounds, 70); gm.event.addListenerOnce(m, 'idle', () => { if (m.getZoom() > 17) m.setZoom(17); }); }
       else if (n === 1) { m.setCenter(bounds.getCenter()); m.setZoom(zoom); }
+      else { m.setCenter({ lat: center.lat, lng: center.lng }); m.setZoom(zoom); }
     }
   }
 
-  return <div className={className}><div ref={el} style={{ position: 'absolute', inset: 0 }} /></div>;
+  return <div className={className}><div ref={el} style={{ position: 'absolute', inset: 0 }} />{children}</div>;
 }

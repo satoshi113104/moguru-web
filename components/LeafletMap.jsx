@@ -10,7 +10,7 @@ import 'leaflet/dist/leaflet.css';
  * radius: 現在地まわりの円（メートル）
  * fitKey: この値が変わったときだけ表示範囲を合わせ直す
  */
-export default function LeafletMap({ center, zoom = 16, markers = [], me, radius, fitKey, className = 'map' }) {
+export default function LeafletMap({ center, zoom = 16, markers = [], me, radius, fitKey, className = 'map', onMove, children }) {
   const el = useRef(null);
   const map = useRef(null);
   const layer = useRef(null);
@@ -18,6 +18,8 @@ export default function LeafletMap({ center, zoom = 16, markers = [], me, radius
   const latest = useRef({ markers, me, radius });
   const lastFit = useRef(null);
   latest.current = { markers, me, radius };
+  const moveRef = useRef(onMove);
+  moveRef.current = onMove;
 
   useEffect(() => {
     let cancelled = false;
@@ -31,6 +33,7 @@ export default function LeafletMap({ center, zoom = 16, markers = [], me, radius
         attribution: '&copy; OpenStreetMap',
       }).addTo(map.current);
       layer.current = Lf.layerGroup().addTo(map.current);
+      map.current.on('moveend', () => { const c = map.current?.getCenter(); if (c) moveRef.current?.({ lat: c.lat, lng: c.lng }); });
       draw();
     });
     return () => {
@@ -73,9 +76,11 @@ export default function LeafletMap({ center, zoom = 16, markers = [], me, radius
         m.fitBounds(pts, { padding: [70, 70], maxZoom: 17, animate: false });
       } else if (pts.length === 1) {
         m.setView(pts[0], zoom, { animate: false });
+      } else {
+        m.setView([center.lat, center.lng], zoom, { animate: false });
       }
     }
   }
 
-  return <div className={className}><div ref={el} style={{ position: 'absolute', inset: 0 }} /></div>;
+  return <div className={className}><div ref={el} style={{ position: 'absolute', inset: 0 }} />{children}</div>;
 }
